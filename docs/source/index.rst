@@ -32,6 +32,7 @@ group of the `Barcelona Supercomputing Center <http://www.bsc.es>`_.
    modules
    development
    glossary
+   dataClay
 
 
 Source code
