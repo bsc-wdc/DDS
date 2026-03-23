@@ -8,6 +8,7 @@ This approach provides transparent access to persistent, distributed data while 
 Usage
 -----
 To make use of the dataClay storage add these options to the runcompss function
+
 ```
     runcompss \
     -g \
@@ -16,8 +17,7 @@ To make use of the dataClay storage add these options to the runcompss function
     --storage_impl=dataclay \
     --storage_conf=${FOLDER}/storage_props.cfg \
     --keep_workingdir \
-    -d \
-    
+    -d     
 ```
 
 And call your script with the "--use_storage" argument

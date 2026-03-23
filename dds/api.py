@@ -35,33 +35,48 @@ try:
 except ImportError:
     import pickle
 
-from pycompss.api.api import compss_wait_on
-from pycompss.api.api import compss_delete_object
-from pycompss.api.api import compss_barrier
-from pycompss.dds.core.partition_generators import IPartitionGenerator
-from pycompss.dds.core.partition_generators import BasicDataLoader
-from pycompss.dds.core.partition_generators import IteratorLoader
-from pycompss.dds.core.partition_generators import WorkerFileLoader
-from pycompss.dds.core.partition_generators import PickleLoader
-from pycompss.dds.core.partition_generators import read_in_chunks
-from pycompss.dds.core.partition_generators import read_lines
-from pycompss.dds.core.utils import default_hash
-from pycompss.util.tracing.helpers import EventMaster
+
+from dds.core.partition_generators import IPartitionGenerator
+from dds.core.partition_generators import BasicDataLoader
+from dds.core.partition_generators import IteratorLoader
+from dds.core.partition_generators import WorkerFileLoader
+from dds.core.partition_generators import PickleLoader
+from dds.core.partition_generators import read_in_chunks
+from dds.core.partition_generators import read_lines
+from dds.core.utils import default_hash
+
 from dataclay import DataClayObject,activemethod
-from pycompss.api.parameter import INOUT
-from pycompss.api.parameter import IN
-from pycompss.api.parameter import COLLECTION_OUT
-from pycompss.api.parameter import COLLECTION_IN
-from pycompss.api.parameter import Type
-from pycompss.api.parameter import Depth
+
 
 MARKER = "COMPSS_DEFAULT_VALUE_TO_BE_USED_AS_A_MARKER"
 
-from pycompss.api.task import task
+
 try:
     from pycompss.api.parameter import CONCURRENT
+    from pycompss.api.api import compss_wait_on
+    from pycompss.api.api import compss_delete_object
+    from pycompss.api.api import compss_barrier
+    from pycompss.api.task import task
+    from pycompss.api.parameter import INOUT
+    from pycompss.util.tracing.helpers import EventMaster
+    from pycompss.api.parameter import IN
+    from pycompss.api.parameter import COLLECTION_OUT
+    from pycompss.api.parameter import COLLECTION_IN
+    from pycompss.api.parameter import Type
+    from pycompss.api.parameter import Depth
 except ImportError:
-    from dataclay.contrib.dummy_pycompss import task, CONCURRENT
+    from dataclay.contrib.pycompss_dummy.dummy_pycompss import task, CONCURRENT
+    from dataclay.contrib.pycompss_dummy.api import compss_wait_on
+    from dataclay.contrib.pycompss_dummy.api import compss_delete_object
+    from dataclay.contrib.pycompss_dummy.api import compss_barrier
+    from dataclay.contrib.pycompss_dummy.task import task
+    from dataclay.contrib.pycompss_dummy.dummy_pycompss import INOUT
+    from dataclay.contrib.pycompss_dummy.eventMaster import EventMaster
+    from dataclay.contrib.pycompss_dummy.parameter import IN
+    from dataclay.contrib.pycompss_dummy.parameter import COLLECTION_OUT
+    from dataclay.contrib.pycompss_dummy.parameter import COLLECTION_IN
+    from dataclay.contrib.pycompss_dummy.parameter import Type
+    from dataclay.contrib.pycompss_dummy.parameter import Depth
 
 
 
@@ -496,7 +511,6 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param kwargs: Keyword arguments.
         :returns: New child DDS object.
         """
-
         def mapper(partition):
             results = []
             for element in partition:
