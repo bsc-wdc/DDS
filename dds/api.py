@@ -45,7 +45,12 @@ from dds.core.partition_generators import read_in_chunks
 from dds.core.partition_generators import read_lines
 from dds.core.utils import default_hash
 
-from dataclay import DataClayObject,activemethod
+try:
+    from dataclay import DataClayObject, activemethod
+    DATACLAY_AVAILABLE = True
+except ImportError:
+    from dds.core.dataclay_dummy import DataClayObject, activemethod
+    DATACLAY_AVAILABLE = False
 
 
 MARKER = "COMPSS_DEFAULT_VALUE_TO_BE_USED_AS_A_MARKER"
