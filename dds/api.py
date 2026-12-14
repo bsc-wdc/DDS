@@ -149,7 +149,7 @@ class Partitions(DataClayObject):
         if isinstance(partition, IPartitionGenerator):
             partition = partition.retrieve_data()
 
-        if function:
+        if func:
             fragment = Fragment()
             fragment.make_persistent()
             fragment.set_fragment(partition)
@@ -269,7 +269,7 @@ class Partitions(DataClayObject):
         if isinstance(partition, IPartitionGenerator):
             partition = partition.retrieve_data()
 
-        if function:
+        if func:
             fragment = Fragment()
             fragment.make_persistent()
             fragment.set_fragment(partition)
@@ -301,7 +301,7 @@ class Partitions(DataClayObject):
         if isinstance(partition, IPartitionGenerator):
             partition = partition.retrieve_data()
             
-        if function:
+        if func:
             fragment = Fragment()
             fragment.make_persistent()
             fragment.set_fragment(partition)
