@@ -330,6 +330,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param iterator: Partitions iterator.
         :param num_of_parts: Number of parts.
         :param paac: Partition as a collection.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: Self.
         """
         self.paac = paac
@@ -369,6 +370,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param chunk_size: Size of chunks in bytes.
         :param worker_read: If reading the file in the worker
                             (skips first bytes).
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         if worker_read:
@@ -413,6 +415,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param chunk_size: Size of chunks in bytes.
         :param in_bytes: If chunk size is in bytes or in number of lines.
         :param strip: If line separators should be stripped from lines.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         func = read_in_chunks if in_bytes else read_lines
@@ -433,6 +436,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
 
         :param dir_path: A directory that all files will be loaded from.
         :param num_of_parts: Can be set to -1 to create one partition per file.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         files = sorted(os.listdir(dir_path))
@@ -462,6 +466,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         """Load serialized partitions from pickle files.
 
         :param dir_path: Path to serialized partitions.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         files = sorted(os.listdir(dir_path))
@@ -483,6 +488,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
             10
 
         :param args: Arbitrary amount of DDS objects.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: New DDS object combining two DDS objects.
         """
         current = list(self.collect(future_objects=True))
@@ -648,6 +654,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
             >>> DDS().load(test, 5).distinct().count()
             10
 
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: New child DDS object with distinct elements.
         """
         return (
@@ -670,6 +677,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param arity: Tree depth.
         :param as_dict: As dictionary.
         :param as_fo: As future object.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: List of tuples (element, number).
         """
 
@@ -783,6 +791,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
 
         :param keep_partitions: Keep Partitions?
         :param future_objects: Future objects?
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: All elements from all partitions.
         """
         processed = []
@@ -912,6 +921,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param partitioner_func: A Function distribute data on partitions based
                                  on for example, hash function.
         :param num_of_partitions: Number of partitions to be created.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Partitions.
         """
 
@@ -1012,6 +1022,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
 
         :param other: Another DDS object.
         :param num_of_partitions: Number of partitions.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Joined DDS objects.
         """
 
@@ -1057,6 +1068,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
                                 arguments -both are results of 'combiner_func'.
                                 (e.g: list_1.extend(list_2)).
         :param total_parts: Number of partitions after combinations.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Combined by key DDS object.
         """
 
@@ -1107,6 +1119,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
 
         :param func: a reducer function which takes two parameters and
                      returns one.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: Reduced values.
         """
         return self.combine_by_key((lambda x: x), func, func,persistent=persistent)
@@ -1119,6 +1132,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
             {'a': 2}
 
         :param as_dict: See 'as_dict' argument of 'combine_by_key'.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: A new DDS with data set of list of tuples
                  (element, occurrence).
         """
@@ -1132,6 +1146,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
         :param ascending: Ascending.
         :param num_of_parts: Number of parts.
         :param key_func: Key function.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Sorted by key DDS object.
         """
         if num_of_parts is None:
@@ -1212,6 +1227,7 @@ class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
             [('a', [1, 2]), ('b', [2, 4])]
 
         :param num_of_parts: Number of parts.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: Grouped by key DDS object.
         """
 
