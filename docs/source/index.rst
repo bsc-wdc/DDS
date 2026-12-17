@@ -63,7 +63,7 @@ Alternatively, you can send us an e-mail to `support-compss@bsc.es <mailto:suppo
 ..                author      = {},
 ..                booktitle   = {Proceedings of the _____},
 ..                pages       = {1-6},
-..                year        = {2025},
+..                year        = {2026},
 ..     }
 
 
