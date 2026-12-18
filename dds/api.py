@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-#  Copyright 2002-2025 Barcelona Supercomputing Center (www.bsc.es)
+#  Copyright 2002-2026 Barcelona Supercomputing Center (www.bsc.es)
 #
 #  Licensed under the Apache License, Version 2.0 (the "License");
 #  you may not use this file except in compliance with the License.
@@ -22,6 +22,7 @@ PyCOMPSs DDS - API.
 
 This file contains the DDS interface.
 """
+
 import heapq
 import bisect
 import itertools
@@ -29,11 +30,11 @@ import functools
 import os
 from collections import defaultdict
 from collections import deque
+try:
+    import dill as pickle
+except ImportError:
+    import pickle
 
-from pycompss.api.api import compss_wait_on
-from pycompss.api.api import compss_delete_object
-from pycompss.api.api import compss_barrier
-from pycompss.util.tracing.helpers import EventMaster
 
 from dds.core.partition_generators import IPartitionGenerator
 from dds.core.partition_generators import BasicDataLoader
@@ -42,49 +43,306 @@ from dds.core.partition_generators import WorkerFileLoader
 from dds.core.partition_generators import PickleLoader
 from dds.core.partition_generators import read_in_chunks
 from dds.core.partition_generators import read_lines
-from dds.core.tasks import map_partition
-from dds.core.tasks import distribute_partition
-from dds.core.tasks import reduce_dicts
-from dds.core.tasks import task_dict_to_list
-from dds.core.tasks import reduce_multiple
-from dds.core.tasks import task_collect_samples
-from dds.core.tasks import map_and_save_text_file
-from dds.core.tasks import map_and_save_pickle
-from dds.core.tasks import MARKER
 from dds.core.utils import default_hash
 
+try:
+    from dataclay import DataClayObject, activemethod
+    DATACLAY_AVAILABLE = True
+except ImportError:
+    from dds.core.dataclay_dummy import DataClayObject, activemethod
+    DATACLAY_AVAILABLE = False
 
-class DDS:  # pylint: disable=too-many-public-methods
+
+MARKER = "COMPSS_DEFAULT_VALUE_TO_BE_USED_AS_A_MARKER"
+
+
+try:
+    from pycompss.api.parameter import CONCURRENT
+    from pycompss.api.api import compss_wait_on
+    from pycompss.api.api import compss_delete_object
+    from pycompss.api.api import compss_barrier
+    from pycompss.api.task import task
+    from pycompss.api.parameter import INOUT
+    from pycompss.util.tracing.helpers import EventMaster
+    from pycompss.api.parameter import IN
+    from pycompss.api.parameter import COLLECTION_OUT
+    from pycompss.api.parameter import COLLECTION_IN
+    from pycompss.api.parameter import Type
+    from pycompss.api.parameter import Depth
+except ImportError:
+    from dataclay.contrib.pycompss_dummy.dummy_pycompss import task, CONCURRENT
+    from dataclay.contrib.pycompss_dummy.api import compss_wait_on
+    from dataclay.contrib.pycompss_dummy.api import compss_delete_object
+    from dataclay.contrib.pycompss_dummy.api import compss_barrier
+    from dataclay.contrib.pycompss_dummy.task import task
+    from dataclay.contrib.pycompss_dummy.dummy_pycompss import INOUT
+    from dataclay.contrib.pycompss_dummy.eventMaster import EventMaster
+    from dataclay.contrib.pycompss_dummy.parameter import IN
+    from dataclay.contrib.pycompss_dummy.parameter import COLLECTION_OUT
+    from dataclay.contrib.pycompss_dummy.parameter import COLLECTION_IN
+    from dataclay.contrib.pycompss_dummy.parameter import Type
+    from dataclay.contrib.pycompss_dummy.parameter import Depth
+
+
+
+class Fragment(DataClayObject):
+    fragment: None
+    
+    @activemethod
+    def __init__(self):
+        self = self
+
+    @activemethod
+    def set_fragment(self, fragment):
+        self.fragment = fragment
+
+    @activemethod
+    def function(self, ser_func):
+        func=pickle.loads(ser_func)
+        return func(self.fragment)
+
+class Partitions(DataClayObject):
+    def __init__(self):
+        self.partitions = [] #list of Fragment
+
+    @task(returns=1, collection={Type: COLLECTION_IN, Depth: 1},target_direction=CONCURRENT)
+    @activemethod
+    def map_partition(self, func, partition, collection=None):
+        """Map the given function to the partition.
+
+        :param func: A function that return only one argument which is iterable.
+        :param partition: The partition itself or a partition generator object.
+        :param collection: Partition when partition is a collection.
+        :return: The transformed partition.
+        """
+        partition = partition or collection or []
+        if isinstance(partition, IPartitionGenerator):
+            partition = partition.retrieve_data()
+        fragment = Fragment()
+        fragment.make_persistent()
+        fragment.set_fragment(partition)
+        res = fragment.function(func) 
+        del partition
+        return res
+
+
+    @task(
+        col={Type: COLLECTION_OUT, Depth: 1},
+        collection={Type: COLLECTION_IN, Depth: 1},
+    )
+    @activemethod
+    def distribute_partition(
+        self, col, func, partitioner_func, partition, collection=None
+    ):
+        """Distribute (k, v) structured elements of the partition on 'buckets'.
+
+        :param col: Empty 'buckets', must be repleced with COLLECTION_OUT.
+        :param func: Function from DDS object to be applied to the partition before
+                    the distribution.
+        :param partitioner_func: A function to find element's corresponding bucket.
+        :param partition: The partition itself or a partition generator object.
+        :param collection: If the partition is a collection of future objects.
+        :return: Fill the empty 'buckets' with the elements of the partition.
+        """
+        partition = partition or collection or []
+
+        if isinstance(partition, IPartitionGenerator):
+            partition = partition.retrieve_data()
+
+        if func:
+            fragment = Fragment()
+            fragment.make_persistent()
+            fragment.set_fragment(partition)
+            partition = fragment.function(func) 
+
+        nop = len(col)
+        for key, value in partition:
+            col[partitioner_func(key) % nop].append((key, value))
+
+
+    @task(first=INOUT, rest={Type: COLLECTION_IN, Depth: 1})
+    @activemethod
+    def reduce_dicts(self, first, rest):
+        """Reduce dictionaries.
+
+        CAUTION! Modifies first dictionary.
+
+        :param first: First dictionary.
+        :param rest: Second dictionary.
+        :return: None.
+        """
+        dicts = iter(rest)
+
+        for _dict in dicts:
+            for k in _dict:
+                first[k] += _dict[k]
+
+
+    @task(returns=list, iterator=IN)
+    @activemethod
+    def task_dict_to_list(self, iterator, total_parts, partition_num):
+        """Convert dictionary to (key, value) pairs.
+
+        :param iterator: Iterator object.
+        :param total_parts: Total parts.
+        :param partition_num: Number of partitions.
+        :return: List of (key, value) pairs
+        """
+        ret = []
+        sorted_keys = sorted(iterator.keys())
+        total = len(sorted_keys)
+        chunk_size = max(1, total / total_parts)
+        start = chunk_size * partition_num
+        is_last = total_parts == partition_num + 1
+
+        if is_last:
+            for i in sorted_keys[start:]:
+                ret.append((i, iterator[i]))
+        else:
+            for i in sorted_keys[start : start + chunk_size]:  # noqa: E203
+                ret.append((i, iterator[i]))
+
+        return ret
+
+
+    @task(returns=1, parts={Type: COLLECTION_IN, Depth: 1})
+    @activemethod
+    def reduce_multiple(self, function, parts):
+        """Reduce multiple.
+
+        :param function: Reducing function.
+        :param parts: List of elements.
+        :returns: Reduction result.
+        """
+        partitions = iter(parts)
+        try:
+            res = next(partitions)[0]
+        except StopIteration:
+            return None
+        func = pickle.loads(function)
+        for part in partitions:
+            if part:
+                fragment = Fragment()
+                fragment.make_persistent()
+                fragment.set_fragment(part)
+                res = fragment.function(func(res, part[0])) 
+
+        return [res]
+
+
+    @task(returns=list)
+    @activemethod
+    def task_collect_samples(self, partition, num_of_samples, key_func):
+        """Collect samples.
+
+        :param partition: List of elements.
+        :param num_of_samples: Number of samples.
+        :param key_func: Key function.
+        :return: Collected samples.
+        """                                                                       
+        ret = []
+        total = len(partition)
+        step = max(total // num_of_samples, 1)
+        for _i in range(0, total, step):
+            ret.append(key_func(partition[_i][0]))
+
+        return ret
+
+
+    @task(collection={Type: COLLECTION_IN, Depth: 1})
+    @activemethod
+    def map_and_save_text_file(self, func, index, path, partition, collection=None):
+        """Map and save text file.
+
+        Same as 'map_partition' function with the only difference that this one
+        saves the result as a text file.
+
+        :param func: Function to apply.
+        :param index: Important to keep the order of the partitions.
+        :param path: Directory to save the partition.
+        :param partition: Partition.
+        :param collection: Is collection?
+        :return: No return value skips the serialization phase.
+        """
+        partition = partition or collection or []
+
+        if isinstance(partition, IPartitionGenerator):
+            partition = partition.retrieve_data()
+
+        if func:
+            fragment = Fragment()
+            fragment.make_persistent()
+            fragment.set_fragment(partition)
+            partition = fragment.function(func) 
+
+        file_name = os.path.join(path, str(index).zfill(FILE_NAME_LENGTH))
+        with open(file_name, "w") as _:  # pylint: disable=W1514
+            for item in partition:
+                _.write("\n".join([str(item)]))
+
+
+    @task(collection={Type: COLLECTION_IN, Depth: 1})
+    @activemethod
+    def map_and_save_pickle(self, func, index, path, partition, collection=None):
+        """Map and save pickled file.
+
+        Same as 'map_partition' function with the only difference that this one
+        saves the result as a pickle file.
+
+        :param func: Function to apply.
+        :param index: Important to keep the order of the partitions.
+        :param path: Directory to save the partition.
+        :param partition: Partition.
+        :param collection: Is collection?
+        :return: None.
+        """
+        partition = partition or collection or []
+
+        if isinstance(partition, IPartitionGenerator):
+            partition = partition.retrieve_data()
+            
+        if func:
+            fragment = Fragment()
+            fragment.make_persistent()
+            fragment.set_fragment(partition)
+            partition = fragment.function(func) 
+
+        file_name = os.path.join(path, str(index).zfill(FILE_NAME_LENGTH))
+        with open(file_name, "wb") as file_name_fd:
+            pickle.dump(list(partition), file_name_fd)
+
+class DDS(DataClayObject):  # pylint: disable=too-many-public-methods
     """Distributed Data Set object."""
 
     def __init__(self):
         """Create a new DDS object."""
         super().__init__()
-        self.partitions = []
+        self.partitions = Partitions()
         self.func = None
 
         # Partition As A Collection
         # True if partitions are not Future Objects but list of Future Objects
         self.paac = False
 
-    def load(self, iterator, num_of_parts=10, paac=False):
+    def load(self, iterator, num_of_parts=10, paac=False, persistent=False):
         """Load and distribute the iterator on partitions.
 
         :param iterator: Partitions iterator.
         :param num_of_parts: Number of parts.
         :param paac: Partition as a collection.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: Self.
         """
         self.paac = paac
         if num_of_parts == -1:
-            self.partitions = iterator
+            self.partitions.partitions = iterator
             return self
 
         total = len(iterator)
         if not total:
             return self
 
-        chunk_sizes = [total // num_of_parts] * num_of_parts
+        chunk_sizes = [(total // num_of_parts)] * num_of_parts
         extras = total % num_of_parts
         for i in range(extras):
             chunk_sizes[i] += 1
@@ -93,12 +351,13 @@ class DDS:  # pylint: disable=too-many-public-methods
         for size in chunk_sizes:
             end = start + size
             _partition_loader = IteratorLoader(iterator, start, end)
-            self.partitions.append(_partition_loader)
+            self.partitions.partitions.append(_partition_loader)
             start = end
+        self.partitions.make_persistent()
 
         return self
 
-    def load_file(self, file_path, chunk_size=1024, worker_read=False):
+    def load_file(self, file_path, chunk_size=1024, worker_read=False, persistent=False):
         """Read file in chunks and save it onto partitions.
 
         Usage sample:
@@ -111,6 +370,7 @@ class DDS:  # pylint: disable=too-many-public-methods
         :param chunk_size: Size of chunks in bytes.
         :param worker_read: If reading the file in the worker
                             (skips first bytes).
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         if worker_read:
@@ -125,20 +385,22 @@ class DDS:  # pylint: disable=too-many-public-methods
                     start=parsed,
                     chunk_size=chunk_size,
                 )
-                self.partitions.append(_partition_loader)
+                self.partitions.partitions.append(_partition_loader)
                 parsed += chunk_size
         else:
             with open(file_path, "r") as file_path_fd:  # pylint: disable=W1514
                 chunk = file_path_fd.read(chunk_size)
                 while chunk:
                     _partition_loader = BasicDataLoader(chunk)
-                    self.partitions.append(_partition_loader)
+                    #if(persistent):_partition_loader.make_persistent()
+                    self.partitions.partitions.append(_partition_loader)
                     chunk = file_path_fd.read(chunk_size)
 
+        self.partitions.make_persistent()
         return self
 
     def load_text_file(
-        self, file_name, chunk_size=1024, in_bytes=True, strip=True
+        self, file_name, chunk_size=1024, in_bytes=True, strip=True, persistent=False
     ):
         r"""Load a text file into partitions with 'chunk_size' lines on each.
 
@@ -153,17 +415,20 @@ class DDS:  # pylint: disable=too-many-public-methods
         :param chunk_size: Size of chunks in bytes.
         :param in_bytes: If chunk size is in bytes or in number of lines.
         :param strip: If line separators should be stripped from lines.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         func = read_in_chunks if in_bytes else read_lines
 
         for _p in func(file_name, chunk_size, strip=strip):
             partition_loader = BasicDataLoader(_p)
-            self.partitions.append(partition_loader)
+            #if(persistent):partition_loader.make_persistent()
+            self.partitions.partitions.append(partition_loader)
 
+        self.partitions.make_persistent()
         return self
 
-    def load_files_from_dir(self, dir_path, num_of_parts=-1):
+    def load_files_from_dir(self, dir_path, num_of_parts=-1, persistent=False):
         """Read multiple files from a given directory.
 
         Each file and its content is saved in a tuple in ('file_path',
@@ -171,12 +436,13 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         :param dir_path: A directory that all files will be loaded from.
         :param num_of_parts: Can be set to -1 to create one partition per file.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         files = sorted(os.listdir(dir_path))
         total = len(files)
         num_of_parts = total if num_of_parts < 0 else num_of_parts
-        partition_sizes = [total // num_of_parts] * num_of_parts
+        partition_sizes = [(total // num_of_parts)] * num_of_parts
         extras = total % num_of_parts
         for i in range(extras):
             partition_sizes[i] += 1
@@ -190,26 +456,29 @@ class DDS:  # pylint: disable=too-many-public-methods
                 partition_files.append(file_path)
 
             _partition_loader = WorkerFileLoader(partition_files)
-            self.partitions.append(_partition_loader)
+            self.partitions.partitions.append(_partition_loader)
             start = end
 
+        self.partitions.make_persistent()
         return self
 
-    def load_pickle_files(self, dir_path):
+    def load_pickle_files(self, dir_path, persistent=False):
         """Load serialized partitions from pickle files.
 
         :param dir_path: Path to serialized partitions.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Self.
         """
         files = sorted(os.listdir(dir_path))
         for _f in files:
             file_name = os.path.join(dir_path, _f)
             _partition_loader = PickleLoader(file_name)
-            self.partitions.append(_partition_loader)
+            self.partitions.partitions.append(_partition_loader)
 
+        self.partitions.make_persistent()
         return self
 
-    def union(self, *args):
+    def union(self,persistent=False, *args,):
         """Combine this data set with some other DDS data.
 
         Usage sample:
@@ -219,6 +488,7 @@ class DDS:  # pylint: disable=too-many-public-methods
             10
 
         :param args: Arbitrary amount of DDS objects.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: New DDS object combining two DDS objects.
         """
         current = list(self.collect(future_objects=True))
@@ -226,7 +496,7 @@ class DDS:  # pylint: disable=too-many-public-methods
             temp = list(dds.collect(future_objects=True))
             current.extend(temp)
 
-        return DDS().load(current, num_of_parts=-1)
+        return DDS().load(current, num_of_parts=-1, persistent=persistent)
 
     def num_of_partitions(self):
         """Get the total amount of partitions.
@@ -252,7 +522,6 @@ class DDS:  # pylint: disable=too-many-public-methods
         :param kwargs: Keyword arguments.
         :returns: New child DDS object.
         """
-
         def mapper(partition):
             results = []
             for element in partition:
@@ -367,14 +636,14 @@ class DDS:  # pylint: disable=too-many-public-methods
             if len(branch) == 1:
                 branch = compss_wait_on(branch[0])
                 break
-
-            temp = reduce_multiple(func, branch)
+            task=Partitions()
+            temp = task.reduce_multiple(pickle.dumps(func), branch)
             local_results.append(temp)
             branch = []
 
         return branch[0]
 
-    def distinct(self):
+    def distinct(self,persistent=False):
         """Get the distinct elements of this data set.
 
         Usage sample:
@@ -385,15 +654,16 @@ class DDS:  # pylint: disable=too-many-public-methods
             >>> DDS().load(test, 5).distinct().count()
             10
 
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: New child DDS object with distinct elements.
         """
         return (
             self.map(lambda x: (x, None))
-            .reduce_by_key(lambda x, _: x)
+            .reduce_by_key(lambda x, _: x, persistent=persistent)
             .map(lambda x: x[0])
         )
 
-    def count_by_value(self, arity=2, as_dict=True, as_fo=False):
+    def count_by_value(self, arity=2, as_dict=True, as_fo=False, persistent=False):
         """Amount of each element on this data set.
 
         Usage sample:
@@ -407,6 +677,7 @@ class DDS:  # pylint: disable=too-many-public-methods
         :param arity: Tree depth.
         :param as_dict: As dictionary.
         :param as_fo: As future object.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: List of tuples (element, number).
         """
 
@@ -420,7 +691,6 @@ class DDS:  # pylint: disable=too-many-public-methods
         local_results = self.map_partitions(count_partition).collect(
             future_objects=True
         )
-
         # Create a deque from partitions and start reduce
         future_objects = deque(local_results)
 
@@ -435,7 +705,8 @@ class DDS:  # pylint: disable=too-many-public-methods
                 break
 
             first, branch = branch[0], branch[1:]
-            reduce_dicts(first, branch)
+            task=Partitions()
+            task.reduce_dicts(first, branch)
             future_objects.append(first)
 
         if as_dict:
@@ -447,9 +718,10 @@ class DDS:  # pylint: disable=too-many-public-methods
         length = self.num_of_partitions()
         new_partitions = []
         for i in range(length):
-            new_partitions.append(task_dict_to_list(branch[0], length, i))
+            task=Partitions()
+            new_partitions.append(task.task_dict_to_list(branch[0], length, i))
 
-        return DDS().load(new_partitions, -1)
+        return DDS().load(new_partitions, -1, persistent=persistent)
 
     def key_by(self, func):
         """Create a (key,value) pair for each element where 'key' is f(value).
@@ -499,10 +771,11 @@ class DDS:  # pylint: disable=too-many-public-methods
         # Wait for all the tasks to finish
         compss_barrier()
 
-    def collect(  # pylint: disable=R0912
-        self,
+    def collect(
+        self,  # pylint: disable=R0912
         keep_partitions=False,
         future_objects=False,
+        persistent=False,
     ):
         """Return all elements from all partitions.
 
@@ -510,7 +783,7 @@ class DDS:  # pylint: disable=too-many-public-methods
         as True.
 
         Usage sample:
-            >>> dds = DDS().load(range(10), 2)
+            >>> dds = DDS().load(range(10), 2)  [DCO,DCO,DCO]
             >>> dds.collect(True)
             [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]
             >>> DDS().load(range(10), 2).collect()
@@ -518,20 +791,31 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         :param keep_partitions: Keep Partitions?
         :param future_objects: Future objects?
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: All elements from all partitions.
         """
         processed = []
         if self.func:
             if self.paac:
-                for col in self.partitions:
-                    processed.append(map_partition(self.func, None, col))
+                for col in self.partitions.partitions:
+                    """if(persistent): 
+                        task = Task_persistent()
+                        task.make_persistent()
+                    else:"""
+                    task = self.partitions
+                    processed.append(task.map_partition(pickle.dumps(self.func), None, col))
             else:
-                for _p in self.partitions:
-                    processed.append(map_partition(self.func, _p))
+                for _p in self.partitions.partitions:
+                    """if(persistent): 
+                        task = Task_persistent()
+                        task.make_persistent()
+                    else:"""
+                    task = self.partitions
+                    processed.append(task.map_partition(pickle.dumps(self.func)   , _p))
             # Reset the function!
             self.func = None
         else:
-            for _p in self.partitions:
+            for _p in self.partitions.partitions:
                 if isinstance(_p, IPartitionGenerator):
                     processed.append(_p.retrieve_data())
                 else:
@@ -562,11 +846,13 @@ class DDS:  # pylint: disable=too-many-public-methods
         """
         if self.paac:
             for i, _p in enumerate(self.partitions):
-                map_and_save_text_file(self.func, i, path, None, _p)
+                task=Partitions()
+                task.map_and_save_text_file(pickle.dumps(self.func), i, path, None, _p)
                 compss_delete_object(_p)
         else:
             for i, _p in enumerate(self.partitions):
-                map_and_save_text_file(self.func, i, path, _p)
+                task=Partitions()
+                task.map_and_save_text_file(pickle.dumps(self.func), i, path, _p)
 
     def save_as_pickle(self, path):
         """Save partitions of this DDS as pickle files.
@@ -578,10 +864,12 @@ class DDS:  # pylint: disable=too-many-public-methods
         """
         if self.paac:
             for i, _p in enumerate(self.partitions):
-                map_and_save_pickle(self.func, i, path, None, _p)
+                task=Partitions()
+                task.map_and_save_pickle(pickle.dumps(self.func), i, path, None, _p)
         else:
             for i, _p in enumerate(self.partitions):
-                map_and_save_pickle(self.func, i, path, _p)
+                task=Partitions()
+                task.map_and_save_pickle(pickle.dumps(self.func), i, path, _p)
 
     # ################################################################ #
     # ############## Functions for (Key, Value) pairs. ############### #
@@ -621,7 +909,7 @@ class DDS:  # pylint: disable=too-many-public-methods
         return self.map(lambda x: x[1])
 
     def partition_by(
-        self, partitioner_func=default_hash, num_of_partitions=-1
+        self, partitioner_func=default_hash, num_of_partitions=-1, persistent=False
     ):
         """Create partitions by a Partition Func.
 
@@ -633,6 +921,7 @@ class DDS:  # pylint: disable=too-many-public-methods
         :param partitioner_func: A Function distribute data on partitions based
                                  on for example, hash function.
         :param num_of_partitions: Number of partitions to be created.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Partitions.
         """
 
@@ -656,8 +945,9 @@ class DDS:  # pylint: disable=too-many-public-methods
             for collection in self.partitions:
                 col = [[] for _ in range(nop)]
                 with EventMaster(3002):
-                    distribute_partition(
-                        col, self.func, partitioner_func, None, collection
+                    task = Partitions()
+                    task.distribute_partition(
+                        col, pickle.dumps(self.func), partitioner_func, None, collection
                     )
                 compss_delete_object(collection)
                 for _i in range(nop):
@@ -666,8 +956,9 @@ class DDS:  # pylint: disable=too-many-public-methods
             for _part in self.partitions:
                 col = [[] for _ in range(nop)]
                 with EventMaster(3002):
-                    distribute_partition(
-                        col, self.func, partitioner_func, _part
+                    task = Partitions()
+                    task.distribute_partition(
+                        col, pickle.dumps(self.func), partitioner_func, _part
                     )
                 for _i in range(nop):
                     grouped[_i].append(col[_i])
@@ -678,7 +969,7 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         return (
             DDS()
-            .load(future_partitions, -1, True)
+            .load(future_partitions, -1, True, persistent=persistent)
             .map_partitions(combine_lists)
         )
 
@@ -720,7 +1011,7 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         return self.flat_map(dummy)
 
-    def join(self, other, num_of_partitions=-1):
+    def join(self, other, num_of_partitions=-1,persistent=False):
         """Join DDS objects.
 
         Usage sample:
@@ -731,6 +1022,7 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         :param other: Another DDS object.
         :param num_of_partitions: Number of partitions.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Joined DDS objects.
         """
 
@@ -753,13 +1045,13 @@ class DDS:  # pylint: disable=too-many-public-methods
         buf_b = other.map_values(lambda y: (2, y))
 
         return (
-            buf_a.union(buf_b)
-            .group_by_key(num_of_parts=nop)
+            buf_a.union(buf_b,persistent=persistent)
+            .group_by_key(num_of_parts=nop,persistent=persistent)
             .flatten_by_key(lambda x: dispatch(iter(x)))
         )
 
     def combine_by_key(
-        self, creator_func, combiner_func, merger_function, total_parts=-1
+        self, creator_func, combiner_func, merger_function, total_parts=-1,persistent=False
     ):
         """Combine elements of each key.
 
@@ -776,6 +1068,7 @@ class DDS:  # pylint: disable=too-many-public-methods
                                 arguments -both are results of 'combiner_func'.
                                 (e.g: list_1.extend(list_2)).
         :param total_parts: Number of partitions after combinations.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Combined by key DDS object.
         """
 
@@ -809,13 +1102,13 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         ret = (
             self.map_partitions(combine_partition)
-            .partition_by(num_of_partitions=total_parts)
+            .partition_by(num_of_partitions=total_parts,persistent=persistent)
             .map_partitions(merge_partition)
         )
 
         return ret
 
-    def reduce_by_key(self, func):
+    def reduce_by_key(self, func,persistent=False):
         """Reduce values for each key.
 
         Usage sample:
@@ -826,11 +1119,12 @@ class DDS:  # pylint: disable=too-many-public-methods
 
         :param func: a reducer function which takes two parameters and
                      returns one.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: Reduced values.
         """
-        return self.combine_by_key((lambda x: x), func, func)
+        return self.combine_by_key((lambda x: x), func, func,persistent=persistent)
 
-    def count_by_key(self, as_dict=False):
+    def count_by_key(self, as_dict=False,persistent=False):
         """Count by key.
 
         Usage sample:
@@ -838,19 +1132,21 @@ class DDS:  # pylint: disable=too-many-public-methods
             {'a': 2}
 
         :param as_dict: See 'as_dict' argument of 'combine_by_key'.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: A new DDS with data set of list of tuples
                  (element, occurrence).
         """
-        return self.map(lambda x: x[0]).count_by_value(as_dict=as_dict)
+        return self.map(lambda x: x[0]).count_by_value(as_dict=as_dict,persistent=persistent)
 
     def sort_by_key(
-        self, ascending=True, num_of_parts=None, key_func=lambda x: x
+        self, ascending=True, num_of_parts=None, key_func=lambda x: x, persistent=False
     ):
         """Sort by key.
 
         :param ascending: Ascending.
         :param num_of_parts: Number of parts.
         :param key_func: Key function.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :return: Sorted by key DDS object.
         """
         if num_of_parts is None:
@@ -860,7 +1156,8 @@ class DDS:  # pylint: disable=too-many-public-methods
         col_parts = self.collect(future_objects=True)
         samples = []
         for _part in col_parts:
-            samples.append(task_collect_samples(_part, 20, key_func))
+            task=Partitions()
+            samples.append(task.task_collect_samples(_part, 20, key_func))
 
         samples = sorted(
             list(itertools.chain.from_iterable(compss_wait_on(samples)))
@@ -900,23 +1197,26 @@ class DDS:  # pylint: disable=too-many-public-methods
                     chunks.append(chunk)
                 if len(chunk) < chunk_size:
                     break
-            # else:
-            #     chunks.append(
-            #         chunk.sort(
-            #             key=lambda kv: key_func(kv[0]), reverse=not ascending
-            #         )
-            #     )
+            else:
+                chunks.append(
+                    chunk.sort(
+                        key=lambda kv: key_func(kv[0]), reverse=not ascending
+                    )
+                )
 
             if len(chunks) == 1:
                 return chunks[0]
-            return heapq.merge(
-                *chunks, key=lambda kv: key_func(kv[0]), reverse=not ascending
-            )
+            else:
+                return heapq.merge(
+                    *chunks,
+                    key=lambda kv: key_func(kv[0]),
+                    reverse=not ascending
+                )
 
-        partitioned = DDS().load(col_parts, -1).partition_by(range_partitioner)
+        partitioned = DDS().load(col_parts, -1, persistent=persistent).partition_by(range_partitioner,persistent=persistent)
         return partitioned.map_partitions(sort_partition)
 
-    def group_by_key(self, num_of_parts=-1):
+    def group_by_key(self, num_of_parts=-1,persistent=False):
         """Group values of each key in a single list.
 
         A special and most used case of 'combine_by_key'.
@@ -927,6 +1227,7 @@ class DDS:  # pylint: disable=too-many-public-methods
             [('a', [1, 2]), ('b', [2, 4])]
 
         :param num_of_parts: Number of parts.
+        :param persistent: If True, the resulting partitions are made persistent in dataClay.
         :returns: Grouped by key DDS object.
         """
 
@@ -942,7 +1243,7 @@ class DDS:  # pylint: disable=too-many-public-methods
             return container_a
 
         return self.combine_by_key(
-            _create, _merge, _combine, total_parts=num_of_parts
+            _create, _merge, _combine, total_parts=num_of_parts, persistent=persistent
         )
 
     def take(self, num):
@@ -969,6 +1270,8 @@ class DDS:  # pylint: disable=too-many-public-methods
         return items[:num]
 
 
+
+
 class _ChildDDS(DDS):
     """_ChildDDS class.
 
@@ -989,9 +1292,9 @@ class _ChildDDS(DDS):
         if not isinstance(parent, _ChildDDS):
             self.func = func
             if isinstance(parent, DDS):
-                self.partitions = parent.partitions
+                self.partitions.partitions = parent.partitions.partitions
         else:
-            self.partitions = parent.partitions
+            self.partitions.partitions = parent.partitions.partitions
             par_func = parent.func
 
             def wrap_parent_func(partition):
@@ -1007,7 +1310,7 @@ def _run_tests():
     """
     import doctest  # pylint: disable=C0415
 
-    doctest.testmod(verbose=True)
+    doctest.testmod()
 
     # Clean after testing
     to_be_removed = ["test.file", "test.txt"]
